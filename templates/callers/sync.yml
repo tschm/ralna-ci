@@ -1,0 +1,20 @@
+# Keeps this repository in step with ralna-ci: copies the templates listed in
+# .github/ralna-ci.yml and moves the pins of the shared workflows to the latest
+# ralna-ci release, through a pull request.
+name: ralna-ci sync
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    uses: tschm/ralna-ci/.github/workflows/sync.yml@v1
+    permissions:
+      contents: write        # push the ralna-ci/sync branch
+      pull-requests: write   # open the pull request
+    secrets:
+      token: ${{ secrets.RALNA_CI_TOKEN }}   # optional: a token with the workflow scope

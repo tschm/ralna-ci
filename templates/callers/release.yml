@@ -1,0 +1,19 @@
+# Caller of the shared BinaryBuilder release. Replace <PACKAGE> and <PREFIX>
+# (e.g. CUTEst and CUTEST); the scripts live in .github/julia.
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: tschm/ralna-ci/.github/workflows/release-binarybuilder.yml@v1
+    permissions:
+      contents: write   # create the GitHub release
+    with:
+      package: <PACKAGE>
+      env-prefix: <PREFIX>

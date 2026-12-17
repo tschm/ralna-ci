@@ -1,0 +1,110 @@
+# Reusable workflow: keep a ralna repository in step with ralna-ci.
+#
+# Reads .github/ralna-ci.yml of the calling repository:
+#
+#   bundles:          # templates to copy from templates/ of ralna-ci
+#     - dependabot    #   -> .github/dependabot.yml
+#
+# and moves every `uses: <central-repo>/.github/workflows/<file>.yml@<ref>`
+# in .github/workflows to the ralna-ci release `ref`. Opens (or updates) one
+# pull request on the branch ralna-ci/sync when anything changed.
+#
+# GITHUB_TOKEN may not push changes to .github/workflows. To update the pins,
+# pass a token with the `workflow` scope as the `token` secret; without it only
+# files outside .github/workflows are synced. The repository must also allow
+# GitHub Actions to create pull requests (Settings > Actions > General).
+name: Sync with ralna-ci
+
+on:
+  workflow_call:
+    inputs:
+      central-repo:
+        description: 'Repository holding the shared workflows and templates'
+        required: false
+        type: string
+        default: 'tschm/ralna-ci'
+      ref:
+        description: 'Release of central-repo to sync to; defaults to its latest release'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      token:
+        description: 'Token with the workflow scope, to update the pins in .github/workflows'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync with ${{ inputs.central-repo }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      CENTRAL: ${{ inputs.central-repo }}
+      GH_TOKEN: ${{ secrets.token || github.token }}
+      HAS_TOKEN: ${{ secrets.token != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.token || github.token }}
+
+      - name: Resolve the release to sync to
+        id: ref
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if [[ -z "$REF" ]]; then
+            REF=$(gh release view --repo "$CENTRAL" --json tagName --jq .tagName)
+          fi
+          echo "Syncing to $CENTRAL@$REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout ${{ inputs.central-repo }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.central-repo }}
+          ref: ${{ steps.ref.outputs.ref }}
+          path: .ralna-ci
+          persist-credentials: false
+
+      - name: Copy the templates
+        run: |
+          config=.github/ralna-ci.yml
+          [[ -f $config ]] || { echo "::error::$config is missing"; exit 1; }
+          for bundle in $(yq -r '.bundles[]' "$config"); do
+            case "$bundle" in
+              dependabot) cp .ralna-ci/templates/dependabot.yml .github/dependabot.yml ;;
+              *) echo "::warning::unknown bundle $bundle" ;;
+            esac
+          done
+
+      - name: Update the pins of the shared workflows
+        if: env.HAS_TOKEN == 'true'
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          pattern="s#(uses: ${CENTRAL}/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@[^[:space:]]+#\1@${REF}#"
+          sed -E -i "$pattern" .github/workflows/*.yml
+
+      - name: Open or update the pull request
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          rm -rf .ralna-ci
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "Already in step with $CENTRAL@$REF"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ralna-ci/sync
+          git add -A
+          git commit -m "Sync with $CENTRAL@$REF"
+          git push --force origin ralna-ci/sync
+          body="Updates the files managed by [$CENTRAL](https://github.com/$CENTRAL) to \`$REF\`."
+          gh pr create --head ralna-ci/sync --title "Sync with $CENTRAL@$REF" --body "$body" \
+            || gh pr edit ralna-ci/sync --title "Sync with $CENTRAL@$REF" --body "$body"

@@ -1,0 +1,4 @@
+# Templates of ralna-ci copied into this repository by the sync workflow
+# (.github/workflows/ralna-ci-sync.yml)
+bundles:
+  - dependabot

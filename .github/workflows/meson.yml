@@ -1,0 +1,189 @@
+# Reusable workflow: build, install and (optionally) test a Meson project on a
+# matrix of runners and Fortran compilers.
+#
+# `matrix` is a JSON list of entries, each with
+#   os, compiler, version                 (required; compiler/version as for fortran-lang/setup-fortran)
+#   int                                   (optional; '64' adds -Dint64=true, shown in the job name)
+#   setup_args                            (optional; extra `meson setup` arguments for this entry)
+# e.g. '[{"os":"ubuntu-latest","compiler":"gcc","version":"15"}]'
+#
+# Project-specific work goes into scripts of the calling repository:
+#   env-script   writes environment variables (to $GITHUB_ENV) and is run first;
+#   deps-script  installs dependencies before `meson setup`.
+# Both are run with bash and get the matrix entry as MATRIX_OS, MATRIX_COMPILER,
+# MATRIX_VERSION and MATRIX_INT.
+name: Meson build
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: 'Name shown in the job names'
+        required: true
+        type: string
+      matrix:
+        description: 'JSON list of matrix entries (see above)'
+        required: true
+        type: string
+      projects:
+        description: 'Space-separated directories holding a meson.build, built in this order'
+        required: false
+        type: string
+        default: '.'
+      setup-args:
+        description: 'Extra arguments for every `meson setup`'
+        required: false
+        type: string
+        default: ''
+      buildtype:
+        description: 'Meson build type'
+        required: false
+        type: string
+        default: 'debug'
+      env-script:
+        description: 'Script of the calling repository run first, to set environment variables'
+        required: false
+        type: string
+        default: ''
+      deps-script:
+        description: 'Script of the calling repository run before `meson setup`, to install dependencies'
+        required: false
+        type: string
+        default: ''
+      install:
+        description: 'Run `meson install` (to $GITHUB_WORKSPACE/../meson)'
+        required: false
+        type: boolean
+        default: true
+      test:
+        description: 'Run `meson test`'
+        required: false
+        type: boolean
+        default: false
+      test-timeout-multiplier:
+        description: 'Value of `meson test --timeout-multiplier`'
+        required: false
+        type: string
+        default: '8'
+      python-version:
+        description: 'Python used for Meson'
+        required: false
+        type: string
+        default: '3.12'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ inputs.package }}/${{ matrix.os }}/${{ matrix.compiler }}-v${{ matrix.version }}${{ matrix.int && format('/Int{0}', matrix.int) || '' }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix) }}
+    env:
+      MATRIX_OS: ${{ matrix.os }}
+      MATRIX_COMPILER: ${{ matrix.compiler }}
+      MATRIX_VERSION: ${{ matrix.version }}
+      MATRIX_INT: ${{ matrix.int }}
+      PROJECTS: ${{ inputs.projects }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install Meson and Ninja
+        run: pip install meson ninja
+
+      - name: Install compilers
+        if: ${{ !(runner.os == 'Windows' && matrix.compiler == 'gcc' && matrix.version == '15') }}
+        uses: fortran-lang/setup-fortran@main
+        with:
+          compiler: ${{ matrix.compiler }}
+          version: ${{ matrix.version }}
+
+      # On Windows, use the msvcrt MinGW-Builds GCC: with the UCRT builds (those
+      # of setup-fortran and the runner image), formatted I/O in libgfortran can
+      # crash (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=128183)
+      - name: Install compilers (Windows, msvcrt GCC)
+        if: runner.os == 'Windows' && matrix.compiler == 'gcc' && matrix.version == '15'
+        run: |
+          GCC=15.2.0; RT=rt_v13; REV=rev1
+          curl -sSfL -o "$RUNNER_TEMP/mingw.7z" \
+            https://github.com/niXman/mingw-builds-binaries/releases/download/$GCC-$RT-$REV/x86_64-$GCC-release-posix-seh-msvcrt-$RT-$REV.7z
+          7z x -y -o"$RUNNER_TEMP" "$RUNNER_TEMP/mingw.7z" > /dev/null
+          echo "$(cygpath -w "$RUNNER_TEMP/mingw64/bin")" >> $GITHUB_PATH
+          echo "FC=gfortran" >> $GITHUB_ENV
+          echo "CC=gcc" >> $GITHUB_ENV
+          echo "CXX=g++" >> $GITHUB_ENV
+
+      - name: Set the environment variables
+        if: inputs.env-script != ''
+        env:
+          SCRIPT: ${{ inputs.env-script }}
+        run: bash "$SCRIPT"
+
+      - name: Install the dependencies
+        if: inputs.deps-script != ''
+        env:
+          SCRIPT: ${{ inputs.deps-script }}
+        run: bash "$SCRIPT"
+
+      - name: Setup
+        env:
+          SETUP_ARGS: ${{ inputs.setup-args }}
+          ENTRY_ARGS: ${{ matrix.setup_args }}
+          BUILDTYPE: ${{ inputs.buildtype }}
+        run: |
+          INT_ARGS=""
+          if [[ "$MATRIX_INT" == "64" ]]; then INT_ARGS="-Dint64=true"; fi
+          for p in $PROJECTS; do
+            echo "::group::meson setup $p"
+            # word splitting of the argument strings is intended
+            (cd "$p" && meson setup builddir --buildtype=$BUILDTYPE --prefix=$GITHUB_WORKSPACE/../meson $INT_ARGS $SETUP_ARGS $ENTRY_ARGS)
+            echo "::endgroup::"
+          done
+
+      - name: Build
+        run: |
+          for p in $PROJECTS; do
+            echo "::group::meson compile $p"
+            meson compile -C "$p/builddir"
+            echo "::endgroup::"
+          done
+
+      - name: Install
+        if: inputs.install
+        run: |
+          for p in $PROJECTS; do
+            meson install -C "$p/builddir"
+          done
+
+      - name: Test
+        if: inputs.test
+        env:
+          MULTIPLIER: ${{ inputs.test-timeout-multiplier }}
+        run: |
+          rc=0
+          for p in $PROJECTS; do
+            meson test -C "$p/builddir" --timeout-multiplier "$MULTIPLIER" || rc=1
+          done
+          exit $rc
+
+      - name: Upload the Meson logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.package }}_${{ matrix.os }}_${{ matrix.compiler }}-v${{ matrix.version }}${{ matrix.int && format('_Int{0}', matrix.int) || '' }}_meson-logs
+          path: '**/builddir/meson-logs/*.txt'
+          if-no-files-found: ignore

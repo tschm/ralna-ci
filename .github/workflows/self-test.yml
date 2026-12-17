@@ -1,0 +1,55 @@
+# Tests the shared workflows of this repository on the fixture project in
+# fixtures/hello-fortran before any ralna repository uses them.
+name: Self-test
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint the workflows
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color
+
+  meson:
+    uses: ./.github/workflows/meson.yml
+    with:
+      package: hello
+      projects: fixtures/hello-fortran
+      test: true
+      matrix: >-
+        [
+          {"os": "ubuntu-latest",    "compiler": "gcc", "version": "15"},
+          {"os": "ubuntu-24.04-arm", "compiler": "gcc", "version": "15"},
+          {"os": "macos-latest",     "compiler": "gcc", "version": "15"},
+          {"os": "windows-latest",   "compiler": "gcc", "version": "15"},
+          {"os": "windows-latest",   "compiler": "gcc", "version": "13"}
+        ]
+
+  # BinaryBuilder clones this repository at the tested commit, which only
+  # exists there for pushes, so pull requests skip the release dry run
+  release:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/release-binarybuilder.yml
+    permissions:
+      contents: write
+    with:
+      package: HELLO
+      env-prefix: HELLO
+      scripts-dir: fixtures/hello-fortran/julia
+      platforms: '["x86_64-linux-gnu-libgfortran5", "x86_64-w64-mingw32-libgfortran5"]'
+      tag: v0.0.1
+      publish: false

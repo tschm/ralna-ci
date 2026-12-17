@@ -1,0 +1,31 @@
+# Caller of the shared ARCHDefs build. Replace <PACKAGE>, <ENV-NAME> and
+# install_<package>, and adapt the matrix and the test command.
+name: ARCHDefs
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: tschm/ralna-ci/.github/workflows/archdefs.yml@v1
+    with:
+      package: <PACKAGE>
+      env-name: <ENV-NAME>
+      install-script: install_<package>
+      matrix: >-
+        [
+          {"os": "ubuntu-latest", "compiler": "gcc", "version": "14", "arch": "pc64.lnx.gfo",  "input": "1\\n1\\nN1\\nNyy"},
+          {"os": "macos-latest",  "compiler": "gcc", "version": "14", "arch": "mac64.osx.gfo", "input": "2\\nN1\\nNyy"}
+        ]
+      test-command: |
+        $SIFDECODE/bin/sifdecoder -A $ARCH ROSENBR

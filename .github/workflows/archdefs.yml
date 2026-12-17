@@ -1,0 +1,113 @@
+# Reusable workflow: build a package with the legacy ARCHDefs install scripts
+# (install_<package>) and run a test command.
+#
+# `matrix` is a JSON list of entries, each with
+#   os, compiler, version   (required; as for fortran-lang/setup-fortran)
+#   arch                    (required; ARCHDefs architecture, e.g. pc64.lnx.gfo), exported as ARCH
+#   input                   (required; answers piped into the install script, printf syntax)
+#   sifdecode_input         (when needs-sifdecode; answers for install_sifdecode)
+#
+# The latest releases of ralna/ARCHDefs (and ralna/SIFDecode, when needed) are
+# downloaded next to the checkout. ARCHDEFS, MASTSIF, SIFDECODE and
+# <env-name> are set as the ARCHDefs scripts expect.
+name: ARCHDefs build
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: 'Name shown in the job names'
+        required: true
+        type: string
+      env-name:
+        description: 'Environment variable that points to the package, e.g. SIFDECODE or CUTEST'
+        required: true
+        type: string
+      install-script:
+        description: 'Install script at the top of the repository, e.g. install_sifdecode'
+        required: true
+        type: string
+      matrix:
+        description: 'JSON list of matrix entries (see above)'
+        required: true
+        type: string
+      needs-sifdecode:
+        description: 'Download and install the latest SIFDecode release first'
+        required: false
+        type: boolean
+        default: false
+      test-command:
+        description: 'Bash commands run after the install; ARCH holds the matrix entry arch'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ inputs.package }}/${{ matrix.os }}/${{ matrix.compiler }}-v${{ matrix.version }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix) }}
+    env:
+      ARCHDEFS: ${{ github.workspace }}/ARCHDefs
+      MASTSIF: ${{ github.workspace }}/sif
+      SIFDECODE: ${{ inputs.needs-sifdecode && format('{0}/SIFDecode', github.workspace) || github.workspace }}
+      ARCH: ${{ matrix.arch }}
+      TERM: xterm
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set ${{ inputs.env-name }}
+        env:
+          NAME: ${{ inputs.env-name }}
+        run: echo "${NAME}=${GITHUB_WORKSPACE}" >> $GITHUB_ENV
+
+      - name: Download the latest ARCHDefs
+        run: |
+          gh release download --repo ralna/ARCHDefs --archive=tar.gz --output archdefs.tar.gz
+          mkdir -p ARCHDefs && tar -xzf archdefs.tar.gz -C ARCHDefs --strip-components=1
+
+      - name: Download the latest SIFDecode
+        if: inputs.needs-sifdecode
+        run: |
+          gh release download --repo ralna/SIFDecode --archive=tar.gz --output sifdecode.tar.gz
+          mkdir -p SIFDecode && tar -xzf sifdecode.tar.gz -C SIFDecode --strip-components=1
+
+      - name: Install compilers
+        uses: fortran-lang/setup-fortran@main
+        with:
+          compiler: ${{ matrix.compiler }}
+          version: ${{ matrix.version }}
+
+      - name: Install SIFDecode
+        if: inputs.needs-sifdecode
+        env:
+          ANSWERS: ${{ matrix.sifdecode_input }}
+        run: |
+          cd "$SIFDECODE"
+          printf "$ANSWERS" > install_sifdecode_config
+          ./install_sifdecode < install_sifdecode_config
+
+      - name: Build
+        env:
+          ANSWERS: ${{ matrix.input }}
+          SCRIPT: ${{ inputs.install-script }}
+        run: |
+          printf "$ANSWERS" > install_config
+          ./"$SCRIPT" < install_config
+
+      - name: Test
+        env:
+          COMMANDS: ${{ inputs.test-command }}
+        run: bash -e -c "$COMMANDS"

@@ -1,0 +1,202 @@
+# Reusable workflow: build a ralna package with BinaryBuilder.jl for every
+# platform and publish the binaries as a GitHub release.
+#
+# The calling repository provides, in `scripts-dir` (default .github/julia):
+#   - one or more BinaryBuilder recipes (`build-scripts`), each called as
+#       julia <script> <platform> --verbose
+#     and writing products/*.tar.gz;
+#   - generate_binaries.jl, which turns products/ into
+#       <package>_binaries.<tag>.<platform>.tar.gz  (.zip on Windows).
+# Both read <ENV-PREFIX>_RELEASE, <ENV-PREFIX>_COMMIT and <ENV-PREFIX>_URL,
+# which this workflow sets, so existing scripts work unchanged.
+#
+# The calling job must grant `contents: write` when `publish` is true.
+name: Release (BinaryBuilder)
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: 'Package name used in the archive names, e.g. GALAHAD, CUTEst, SIFDecode, SPRAL'
+        required: true
+        type: string
+      env-prefix:
+        description: 'Prefix of the environment variables read by the scripts, e.g. GALAHAD, CUTEST'
+        required: true
+        type: string
+      build-scripts:
+        description: 'JSON list of BinaryBuilder recipes in scripts-dir'
+        required: false
+        type: string
+        default: '["build_tarballs.jl"]'
+      platforms:
+        description: 'JSON list of BinaryBuilder platforms'
+        required: false
+        type: string
+        default: '["aarch64-apple-darwin-libgfortran5", "aarch64-linux-gnu-libgfortran5", "x86_64-apple-darwin-libgfortran5", "x86_64-linux-gnu-libgfortran5", "x86_64-w64-mingw32-libgfortran5"]'
+      scripts-dir:
+        description: 'Directory holding the recipes and generate_binaries.jl'
+        required: false
+        type: string
+        default: '.github/julia'
+      julia-version:
+        description: 'Julia version that runs BinaryBuilder'
+        required: false
+        type: string
+        default: '1.7'
+      tag:
+        description: 'Release tag; defaults to the tag that triggered the run'
+        required: false
+        type: string
+        default: ''
+      publish:
+        description: 'Create the GitHub release; when false, the archives are only uploaded as an artifact'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: ${{ inputs.package }} -- ${{ matrix.platform }} -- ${{ matrix.script }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+        script: ${{ fromJSON(inputs.build-scripts) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Julia
+        uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.julia-version }}
+          arch: x64
+
+      - name: Cache Julia packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.julia
+          key: julia-${{ runner.os }}-${{ inputs.julia-version }}-binarybuilder
+
+      - name: Set environment variables
+        shell: bash
+        env:
+          PREFIX: ${{ inputs.env-prefix }}
+        run: |
+          echo "BINARYBUILDER_AUTOMATIC_APPLE=true" >> $GITHUB_ENV
+          echo "${PREFIX}_RELEASE=${TAG}" >> $GITHUB_ENV
+          echo "${PREFIX}_COMMIT=${GITHUB_SHA}" >> $GITHUB_ENV
+          echo "${PREFIX}_URL=https://github.com/${GITHUB_REPOSITORY}.git" >> $GITHUB_ENV
+
+      - name: Install BinaryBuilder
+        run: julia --color=no -e 'using Pkg; Pkg.add("BinaryBuilder")'
+
+      - name: Build
+        env:
+          SCRIPT: ${{ inputs.scripts-dir }}/${{ matrix.script }}
+          PLATFORM: ${{ matrix.platform }}
+        run: julia --color=no "$SCRIPT" "$PLATFORM" --verbose
+
+      - name: Upload BinaryBuilder tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: bb-${{ matrix.platform }}-${{ strategy.job-index }}
+          path: products/*.tar.gz
+          if-no-files-found: error
+
+  package:
+    name: ${{ inputs.package }} -- package${{ inputs.publish && ' and release' || '' }}
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Julia
+        uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.julia-version }}
+          arch: x64
+
+      - name: Set environment variables
+        shell: bash
+        env:
+          PREFIX: ${{ inputs.env-prefix }}
+        run: echo "${PREFIX}_RELEASE=${TAG}" >> $GITHUB_ENV
+
+      - name: Download the BinaryBuilder tarballs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bb-*
+          path: products
+          merge-multiple: true
+
+      - name: Generate the archives
+        env:
+          SCRIPT: ${{ inputs.scripts-dir }}/generate_binaries.jl
+        run: |
+          find products -type f | sort
+          julia --color=no "$SCRIPT"
+
+      # Check that every platform produced its archive and collect the
+      # arguments of `gh release create`: <file>#<label>, where the label is
+      # what the release page shows, e.g. GALAHAD.v5.5.5.linux.x86_64.tar.gz
+      - name: Check the archives
+        id: archives
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          rc=0; assets=()
+          mkdir -p release
+          for platform in $(echo "$PLATFORMS" | jq -r '.[]'); do
+            case "$platform" in
+              *-w64-mingw32-*) ext=zip ;;
+              *)               ext=tar.gz ;;
+            esac
+            case "$platform" in
+              x86_64-linux-gnu-*)      label=linux.x86_64 ;;
+              aarch64-linux-gnu-*)     label=linux.aarch64 ;;
+              x86_64-apple-darwin-*)   label=mac.x86_64 ;;
+              aarch64-apple-darwin-*)  label=mac.aarch64 ;;
+              x86_64-w64-mingw32-*)    label=windows.x86_64 ;;
+              *)                       label=$platform ;;
+            esac
+            file="${PACKAGE}_binaries.${TAG}.${platform}.${ext}"
+            if [[ -f "$file" ]]; then
+              mv "$file" release/
+              assets+=("release/${file}#${PACKAGE}.${TAG}.${label}.${ext}")
+            else
+              echo "::error::missing archive $file"; rc=1
+            fi
+          done
+          ls -lah release
+          printf '%s\n' "${assets[@]}" > release-assets.txt
+          exit $rc
+
+      - name: Upload the archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.package }}_binaries.${{ env.TAG }}
+          path: release/
+
+      - name: Create the GitHub release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t assets < release-assets.txt
+          gh release create "$TAG" "${assets[@]}" --title "$TAG" --notes "" --verify-tag

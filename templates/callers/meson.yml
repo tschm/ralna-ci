@@ -1,0 +1,27 @@
+# Caller of the shared Meson build. Replace <PACKAGE> and adapt the matrix.
+name: Meson
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: tschm/ralna-ci/.github/workflows/meson.yml@v1
+    with:
+      package: <PACKAGE>
+      matrix: >-
+        [
+          {"os": "ubuntu-latest",  "compiler": "gcc", "version": "15"},
+          {"os": "macos-latest",   "compiler": "gcc", "version": "15"},
+          {"os": "windows-latest", "compiler": "gcc", "version": "15"}
+        ]
