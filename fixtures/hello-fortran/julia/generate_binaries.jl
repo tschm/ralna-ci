@@ -7,7 +7,7 @@ version2 = ENV["HELLO_RELEASE"]
 package = "HELLO"
 
 for tarball in readdir("products")
-  m = match(r"^HELLO\.v.*?\.(.+-libgfortran\d)\.tar\.gz$", tarball)
+  m = match(r"^HELLO\.v\d+\.\d+\.\d+\.(.+-libgfortran\d)\.tar\.gz$", tarball)
   m === nothing && continue
   platform = m.captures[1]
   dir = "products/$platform/$(package)_binaries.$version2"

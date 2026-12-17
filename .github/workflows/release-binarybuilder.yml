@@ -62,8 +62,23 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # BinaryBuilder only accepts versions major.minor.patch: fail here, in
+  # seconds, rather than on every build runner
+  validate:
+    name: ${{ inputs.package }} -- check the tag
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check that the tag is vX.Y.Z
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::BinaryBuilder needs a tag vX.Y.Z (no prerelease or build suffix), got '$TAG'"
+            exit 1
+          fi
+
   build:
     name: ${{ inputs.package }} -- ${{ matrix.platform }} -- ${{ matrix.script }}
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -93,10 +108,12 @@ jobs:
         env:
           PREFIX: ${{ inputs.env-prefix }}
         run: |
-          echo "BINARYBUILDER_AUTOMATIC_APPLE=true" >> $GITHUB_ENV
-          echo "${PREFIX}_RELEASE=${TAG}" >> $GITHUB_ENV
-          echo "${PREFIX}_COMMIT=${GITHUB_SHA}" >> $GITHUB_ENV
-          echo "${PREFIX}_URL=https://github.com/${GITHUB_REPOSITORY}.git" >> $GITHUB_ENV
+          {
+            echo "BINARYBUILDER_AUTOMATIC_APPLE=true"
+            echo "${PREFIX}_RELEASE=${TAG}"
+            echo "${PREFIX}_COMMIT=${GITHUB_SHA}"
+            echo "${PREFIX}_URL=https://github.com/${GITHUB_REPOSITORY}.git"
+          } >> "$GITHUB_ENV"
 
       - name: Install BinaryBuilder
         run: julia --color=no -e 'using Pkg; Pkg.add("BinaryBuilder")'
@@ -134,7 +151,7 @@ jobs:
         shell: bash
         env:
           PREFIX: ${{ inputs.env-prefix }}
-        run: echo "${PREFIX}_RELEASE=${TAG}" >> $GITHUB_ENV
+        run: echo "${PREFIX}_RELEASE=${TAG}" >> "$GITHUB_ENV"
 
       - name: Download the BinaryBuilder tarballs
         uses: actions/download-artifact@v8
